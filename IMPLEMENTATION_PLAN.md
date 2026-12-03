@@ -13,14 +13,22 @@ the file. A one-line shift is worse than a large one — it still points at plau
 reads as correct. **Re-verify before relying on any anchor**, and re-run the check against the
 current `HEAD` when revising this document rather than trusting the number you find here.
 
-**External-tool flags.** Flags and module names marked *verified* in Milestones 6A, 8 and 9 were
-read on **2026-12-03** from upstream source at `main`/`master` — NetExec
-(`nxc/modules/*.py`, `nxc/protocols/*/proto_args.py`), bloodyAD (`bloodyAD/cli_modules/get.py`)
-and Impacket (`examples/*.py`) — **not** from an installed copy: none of the AD toolchain
-(`nxc`, `impacket-*`, `bloodyAD`, `certipy`) is present on the authoring machine. Upstream `main`
-is not necessarily what the engagement box has, and two of these checks already overturned a
-planned command (see the ⚠️ notes in 6A.0 and 9B). Re-run `--help` / `nxc -L` on the box you will
-actually run from before writing the code.
+**External-tool flags.** Flags and module names marked *verified* were read on **2026-12-03** from
+upstream source at `main`/`master` — NetExec (`nxc/modules/*.py`,
+`nxc/protocols/{smb,ldap}/proto_args.py`), bloodyAD (`bloodyAD/cli_modules/{get,add,set,remove}.py`)
+and Impacket (`examples/{ticketer,raiseChild,secretsdump,getST,GetUserSPNs,GetNPUsers}.py`,
+`impacket/examples/utils.py`) — **not** from an installed copy: none of the AD toolchain (`nxc`,
+`impacket-*`, `bloodyAD`, `certipy`) is present on the authoring machine.
+
+Reading the source rather than trusting memory caught **four wrong commands** in this document's
+own first draft, each marked ⚠️ where it appears: `nxc -M enum_trusts` no longer exists (6A.0),
+`GetNPUsers` has no `-request-user` (9B), `raiseChild` takes no `@host` and has no `-dc-ip`
+(6A.1), and the scheduled-task module is `schtask_as`, not `schtask` (6B). It also surfaced three
+flags that simplify the design: `secretsdump -just-trust-keys` (6A.2), `secretsdump -rodcNo` /
+`-rodcKey` / `-use-keylist` (M3), and `bloodyAD set object --bak` (9A).
+
+Upstream `main` is still not necessarily what the engagement box has. Re-run `--help` and
+`nxc -L` there before writing the code.
 
 ---
 
@@ -143,7 +151,10 @@ composes cleanly with what's already there.
 - `_rodc_prp_add(rodc, principal, cfg)` — add target to `msDS-RevealOnDemandGroup` /
   Allowed-list. Covers **RODC PRP Control** + **RODC Credential Caching**. `bloodyAD add …`.
 - `_rodc_extract_krbtgt(rodc, cfg)` — `impacket-secretsdump` against the RODC for its per-RODC
-  krbtgt (`krbtgt_<n>`). Covers **RODC krbtgt Secret Extraction**.
+  krbtgt (`krbtgt_<n>`). Covers **RODC krbtgt Secret Extraction**. secretsdump already has
+  first-class RODC support — **`-rodcNo`** (the RODC's krbtgt number), **`-rodcKey`** and
+  **`-use-keylist`** (verified in upstream `examples/secretsdump.py`), so the krbtgt extraction
+  and the Key List attack are both flags on a tool already in the dependency set, not new code.
 - `_rodc_golden(cfg, krbtgt_hash, rodc_id)` — `impacket-ticketer` with the RODC krbtgt +
   KRBTGT number. Covers **RODC Golden Ticket**.
 - `_rodc_keylist(cfg, ticket)` — impacket keylist attack against a writable DC using the forged
@@ -244,20 +255,35 @@ achieves* into forest-wide compromise.
   all three hold: DCSync succeeded · 6A.0 found an intra-forest trust to our forest root · we are
   not already in the root. Nothing new needs to be collected.
 - **Primary path:** `run_raise_child(cfg) -> bool` → `impacket-raiseChild
-  <child>/<user>:<pass>@<child_dc>`, which discovers the root, pulls its krbtgt, forges the
-  ExtraSids golden ticket and DCSyncs the root in one command.
+  <child.fqdn>/<user>:<pass>`, which discovers the root, pulls its krbtgt, forges the ExtraSids
+  golden ticket and DCSyncs the root in one command.
+  - ⚠️ **The target is an identity only — no `@<host>` and no `-dc-ip`.** Its own usage examples
+    are `raiseChild.py childDomain.net/adminuser[:mypwd]`, it parses the argument with
+    `parse_identity` (which handles `domain/user:pass` and *not* an address), and its `-dc-ip`
+    option is **commented out** in the source, with the note that the DC is derived from the
+    domain FQDN. Appending `@<child_dc>` would be swallowed into the password.
+  - **Consequence for ad-autopwn:** this is the one command in the chain that cannot be handed a
+    DC IP, so it needs working DNS for the child domain FQDN. `_run_secretsdump` passes `-dc-ip`
+    precisely because "FQDN may not resolve from attacker box" (`:2209`), so on a filtered or
+    DNS-poor pivot raiseChild will fail where the rest of the chain works. Treat the manual
+    fallback below as the *expected* path there, not an edge case.
   - **Never pass `-target-exec`** — it PSEXECs the root DC; this phase stays read-only against AD.
-    (`-targetRID` is likewise unnecessary; the default is the Administrator RID.)
+    (`-targetRID` is likewise unnecessary; it defaults to `500`.)
   - **Do pass `-w <pathname>`**, which writes the forged golden ticket out in ccache format
     (verified against upstream `examples/raiseChild.py`). Without it the ticket is used once and
     discarded; with it the operator keeps a reusable forest-root credential as a run artifact —
     which is also why `*.ccache` must be git-ignored first (see Safety below).
-- **Fallback** when raiseChild's auto-discovery fails (the common case with odd DNS):
+- **Fallback** when raiseChild's discovery or DNS fails:
   `_forge_extrasids_ticket(cfg, krbtgt_hash, child_sid, root_sid)` →
   `impacket-ticketer -nthash <child krbtgt> -domain-sid <child SID> -extra-sid <root SID>-519
-  -domain <child> Administrator`, then `KRB5CCNAME` + `impacket-secretsdump -k -no-pass -just-dc
-  <root DC>` → `secretsdump-root.txt`. Reuse the ccache env handling already proven in
+  -domain <child.fqdn> Administrator`, then `KRB5CCNAME` + `impacket-secretsdump -k -no-pass
+  -just-dc <root DC>` → `secretsdump-root.txt`. Reuse the ccache env handling already proven in
   `run_dollar_ticket` (`:7330`) and `rewrite_spn_in_ccache` (`:6855`).
+  - Ticketer's positional argument is "username for the newly created ticket", and **`-domain`
+    and `-domain-sid` are both `required=True`** — always pass them. `-extra-sid` accepts a
+    **comma-separated list**, so several SIDs can ride along in one ticket if needed.
+  - Unlike raiseChild, `secretsdump` *does* take `-dc-ip`, so the fallback works from a pivot
+    where the primary path cannot resolve the domain.
 - **Safety:** ticket forging is client-side crypto — **nothing is written to AD**, so unlike RODC
   PRP edits or ESC4 this needs no cleanup registration. The only artifacts are files under
   `cfg.work_dir`; roadmap item 2 (`.gitignore` for `*.ccache` / `*.kirbi` / hashes) should land
@@ -270,9 +296,11 @@ achieves* into forest-wide compromise.
 Covers what 6A.1 cannot: external and cross-forest trusts, where quarantine SID filtering discards
 a foreign `-519`.
 
-- **Input is already on disk.** `-just-dc` secretsdump dumps the `<PARTNER>$` trust-account hash
-  into `secretsdump.txt`. Add a parser branch beside the existing krbtgt scan to pull trust
-  accounts — again a pure function, unit-testable against a fixture.
+- **Don't scrape the full dump — ask for the keys.** secretsdump has dedicated
+  **`-trust-keys`** and **`-just-trust-keys`** options (verified in upstream
+  `examples/secretsdump.py`). `-just-trust-keys` returns only the inter-realm trust keys, which
+  is a far cleaner and more stable input than regexing `<PARTNER>$` lines out of a `-just-dc`
+  dump. Parse that instead; keep it a pure function, unit-testable against a fixture.
 - `_forge_interrealm_tgt(...)` → `impacket-ticketer` with the trust key and
   `-spn krbtgt/<TARGET.REALM>` plus our domain SID, then `impacket-getST` for a service in the
   target realm, consumed with `-k -no-pass`.
@@ -311,7 +339,8 @@ a foreign `-519`.
   — detections in the nxc battery / BloodHound analysis. DnsAdmins & PrintNightmare-style are
   destructive → follow adscan and mark **"Detected · not executed (safety)"**; emit the manual
   exploit command via `detail()`. Privileged-session abuse maps onto BloodHound `HasSession` +
-  a scheduled-task primitive (`schtasks`/`nxc -M schtask`). **Effort:** S each (detect), M (session exec).
+  a scheduled-task primitive (`schtasks` or `nxc -M schtask_as` — the module is **`schtask_as`**,
+  not `schtask`; verified against upstream's module list). **Effort:** S each (detect), M (session exec).
 
 ### 6C — Known-CVE detections  (P3)
 
@@ -584,6 +613,11 @@ is missing, the edge yields nothing.
   4. **Restore** the SPN. `_cleanup_ghost_spn` (`:7445`) is the template, including the inverse
      command at `:7452` and the `cfg.no_cleanup` guard. Register cleanup **before** the roast so a
      crash mid-chain still reverts.
+     - Worth using here: `bloodyAD set object` takes a **`--bak`** flag that "prints the command to
+       restore the original attribute value". On a target that already *has* SPNs, a blind
+       `remove object … servicePrincipalName -v <ours>` is right, but `--bak` captures the true
+       prior state — cheap insurance for an attribute we did not author. Applies to any
+       `set object` write, including 9B's and the existing ghost-SPN path.
 - **Dispatch:** chain it as the failure path of the existing `ghost_spn` arm rather than adding a
   map key, so one `WriteSPN` edge tries both in order and the cap-of-8 accounting stays honest.
   **Effort:** S.
