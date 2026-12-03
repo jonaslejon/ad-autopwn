@@ -1,8 +1,26 @@
 # Implementation Plan — Closing the adscan Feature Gap
 
 Companion to [`TODO.md`](./TODO.md). That file lists *what* is missing; this file is *how* to
-build it, grounded in ad-autopwn's actual architecture. Line references are to `ad-autopwn.py`
-as of this writing (v4.13.0, ~10,400 lines).
+build it, grounded in ad-autopwn's actual architecture.
+
+**Line references.** All `:NNNN` anchors below were re-verified line by line against
+`ad-autopwn.py` at **10,425 lines, at commit `6e9486f` (PR #12) on 2026-12-03**, and each one
+lands on the `def`, literal or block the surrounding text names.
+
+Anchors rot fast. They had first drifted 50–900 lines before this pass; then PR #12 landed
+mid-review and moved **all 58 of them** by 1–2 lines, because it edited 135 lines spread through
+the file. A one-line shift is worse than a large one — it still points at plausible code, so it
+reads as correct. **Re-verify before relying on any anchor**, and re-run the check against the
+current `HEAD` when revising this document rather than trusting the number you find here.
+
+**External-tool flags.** Flags and module names marked *verified* in Milestones 6A, 8 and 9 were
+read on **2026-12-03** from upstream source at `main`/`master` — NetExec
+(`nxc/modules/*.py`, `nxc/protocols/*/proto_args.py`), bloodyAD (`bloodyAD/cli_modules/get.py`)
+and Impacket (`examples/*.py`) — **not** from an installed copy: none of the AD toolchain
+(`nxc`, `impacket-*`, `bloodyAD`, `certipy`) is present on the authoring machine. Upstream `main`
+is not necessarily what the engagement box has, and two of these checks already overturned a
+planned command (see the ⚠️ notes in 6A.0 and 9B). Re-run `--help` / `nxc -L` on the box you will
+actually run from before writing the code.
 
 ---
 
@@ -15,33 +33,33 @@ of these five seams — you rarely write protocol code, you drive an existing to
 
 | # | Seam | Where | Use it to add… |
 |---|------|-------|----------------|
-| 1 | **`run(cmd, cfg, …)`** | `ad-autopwn.py:407` | Any external-tool invocation. Honors `--dry-run`, bg, timeout, `outfile`. **Never call `subprocess` directly.** |
-| 2 | **`Config` dataclass** | `:129` | New options/flags + runtime state. Add field → wire in `parse_args()` (`:9193`). |
-| 3 | **`--phase` choices + `match cfg.phase`** | `:9373` and `:9521` | A new standalone phase (e.g. `mssql`, `rodc`, `trusts`). |
-| 4 | **nxc battery `runs` list + `consume_nxc_findings`** | `:7390` / `:7555` | A new *detection* that runs post-auth and feeds findings. |
-| 5 | **`_BH_AUTO_ACTION_MAP` + `_bh_auto_action`** | `:7815` | Auto-firing a primitive off a BloodHound ACL edge. |
+| 1 | **`run(cmd, cfg, …)`** | `ad-autopwn.py:451` | Any external-tool invocation. Honors `--dry-run`, bg, timeout, `outfile`. **Never call `subprocess` directly.** |
+| 2 | **`Config` dataclass** | `:128` | New options/flags + runtime state. Add field → wire in `parse_args()` (`:9815`). |
+| 3 | **`--phase` choices + `match cfg.phase`** | `:9997` and `:10197` | A new standalone phase (e.g. `mssql`, `rodc`, `trusts`). |
+| 4 | **nxc battery `runs` list + `consume_nxc_findings`** | `:7940` / `:8118` | A new *detection* that runs post-auth and feeds findings. |
+| 5 | **`_BH_AUTO_ACTION_MAP` + `_bh_auto_action`** | `:9024` | Auto-firing a primitive off a BloodHound ACL edge. |
 
 Auth is already abstracted — reuse these, don't rebuild:
-`cfg.auth_args` / `cfg.auth_string` (impacket), `_nxc_auth_args(cfg)` (`:472`),
-`_bloody_auth_args(cfg)` (`:479`). `tool_exists(name)` (`:495`) gates optional deps.
+`cfg.auth_args` / `cfg.auth_string` (impacket), `_nxc_auth_args(cfg)` (`:564`),
+`_bloody_auth_args(cfg)` (`:571`). `tool_exists(name)` (`:611`) gates optional deps.
 `ok()/detail()/log/phase_header()/success_box()` are the output convention.
 
 ### Reusable recipe A — add a new phase
 
 1. Write `run_<name>(cfg: Config) -> bool`. First line: `phase_header("…")`. Gate optional
    tools with `tool_exists(...)`. Every command goes through `run(...)`.
-2. Add `"<name>"` to the `--phase` `choices=[…]` list (`:9373`).
-3. Add a `case "<name>":` block in `main()`'s `match cfg.phase` (`:9521`+), with the same
+2. Add `"<name>"` to the `--phase` `choices=[…]` list (`:9997`).
+3. Add a `case "<name>":` block in `main()`'s `match cfg.phase` (`:10197`+), with the same
    `if not cfg.has_creds: log.error(...); sys.exit(1)` guard the sibling phases use.
-4. If it belongs in the zero-to-DA chain, add a gated call inside `run_full_auto()` (`:8711`)
+4. If it belongs in the zero-to-DA chain, add a gated call inside `run_full_auto()` (`:9333`)
    behind a `cfg.no_<name>` flag.
 5. Add any `--<name>-*` options as `Config` fields + `parse_args()` wiring.
 
 ### Reusable recipe B — add a detection module
 
-1. Append a tuple to the `runs` list in `run_nxc_enrichment()` (`:7390`):
+1. Append a tuple to the `runs` list in `run_nxc_enrichment()` (`:7940`):
    `("<label>", "<proto>", <target>, "<module>", [<extra args>])`.
-2. Add a parser branch in `consume_nxc_findings()` (`:7555`) that reads `nxc-<label>.txt`,
+2. Add a parser branch in `consume_nxc_findings()` (`:8118`) that reads `nxc-<label>.txt`,
    extracts the `[+]` findings, appends creds to `extracted_creds` / flags to `summary_lines`.
 3. **Verify the exact nxc module name** against the installed `nxc` version before shipping
    (module names drift between releases).
@@ -49,7 +67,7 @@ Auth is already abstracted — reuse these, don't rebuild:
 ### Reusable recipe C — weaponize a BloodHound edge
 
 1. Add `(right, target_type) -> "action"` to `_BH_AUTO_ACTION_MAP`.
-2. Add an `elif action == "…":` dispatch arm in `_bh_auto_action()` (`:7845`) calling your
+2. Add an `elif action == "…":` dispatch arm in `_bh_auto_action()` (`:8447`) calling your
    `run_*` primitive. The cap (8) and de-dupe are already handled.
 
 ---
@@ -83,9 +101,9 @@ blocked only because the current edge extraction tags targets as User/Computer/G
 
 <details><summary>Original design notes (for reference)</summary>
 
-We already **detect** these edges in `analyze_bloodhound_data` (`:8432`) and list them as
+We already **detect** these edges in `analyze_bloodhound_data` (`:9054`) and list them as
 actionable; we just don't fire them. `bloodyAD` is already a dependency (`_bloody_auth_args`,
-used at `:2738`), so each is a one-command primitive.
+used at `:2962`), so each is a one-command primitive.
 
 **New primitives** (mirror `run_shadow_credentials`'s shape):
 
@@ -133,7 +151,7 @@ composes cleanly with what's already there.
 - `run_rodc_attack(cfg) -> bool` — chains detect → PRP → cache → extract → golden → keylist.
 
 Config: `no_rodc: bool`. Dispatch: creds required. Reuse ccache handling patterns from
-`run_dollar_ticket` (`:6768`) / `rewrite_spn_in_ccache` (`:6483`). **Effort:** M.
+`run_dollar_ticket` (`:7330`) / `rewrite_spn_in_ccache` (`:6855`). **Effort:** M.
 
 ---
 
@@ -164,22 +182,150 @@ full-auto both run it). Read-only; findings → `access-*.txt`.
 
 ---
 
-## Milestone 6 — Trust, privileged-group privesc, CVEs, ESC17  (P2–P3, mostly detections)
+## Milestone 6 — Trust abuse, privileged-group privesc, CVEs, ESC17  (6A is P1; 6B–6D are P2–P3 detections)
 
-- **Cross-Forest TGT Delegation** (`T1558`) — new small `trusts` phase or fold into `enum`:
-  `bloodyAD get trusts` / `nxc ldap -M enum_trusts` to map trusts; capture a forwardable TGT via
-  the existing unconstrained-delegation coercion plumbing (`try_dc_coercion`, `:1768`) aimed
-  across the trust. **Effort:** M (execution), S (detection-only first cut).
+Trust abuse was promoted to **P1** by the 2026-12-03 coverage review and is broken out as 6A
+below. The rest of the milestone is unchanged long-tail detection work.
+
+### 6A — Forest / trust abuse  (P1, 4 techniques)
+
+**Why P1.** The family is entirely absent: `trustedDomain`, `enum_trusts`, `forest`, `extra_sid`,
+`ticketer` and `raiseChild` are all 0 hits in source. In a multi-domain forest the chain therefore
+stops at child-domain DA and never reaches Enterprise Admin — the one place where the README's
+"Zero-Auth to Domain Admin" claim is otherwise met but structurally short.
+
+**Tools:** `bloodyAD` (LDAP reads), `nxc ldap`, `impacket-raiseChild`, `impacket-ticketer`,
+`impacket-secretsdump`, `impacket-lookupsid`. No new dependency — all are already required or
+already gated through `tool_exists()`.
+
+#### 6A.0 — Trust enumeration  (foundation — build first)
+
+Everything below needs to know *which* trusts exist and whether SID filtering applies, so this is
+the prerequisite, not a nice-to-have. Follows M5's pattern: no new phase, fold into existing enum.
+
+- ⚠️ **`nxc ldap -M enum_trusts` is gone — do not plan around it.** In current NetExec the module
+  is a stub that logs `"[REMOVED] This module moved to the --dc-list LDAP flag."` and does nothing
+  (`nxc/modules/enum_trusts.py`, verified 2026-12-03). That redirect is also misleading: `--dc-list`
+  enumerates domain controllers, not trusts. `--trusted-for-delegation` was removed the same way
+  (→ `--find-delegation`). The only nxc route left is the BloodHound collector
+  (`nxc ldap … --bloodhound -c Trusts`), which is far heavier than one LDAP query.
+- **Primary, machine-readable:** `bloodyAD … get search --base <domainDN>
+  --filter '(objectClass=trustedDomain)' --attr trustPartner,trustDirection,trustType,trustAttributes,securityIdentifier --raw`
+  with `_bloody_auth_args(cfg)` (`:571`). Parameter names `base` / `filter` / `attr` / `raw` are
+  verified against bloodyAD's `get` module. Pass `--raw` so the bitmask integers arrive unformatted
+  — bloodyAD otherwise prettifies values and the parser becomes version-fragile.
+- **Human-facing extra:** `bloodyAD … get trusts [--transitive]` exists and renders a trust tree
+  (`A->B`, `A-<B`, `A-<>B`). Nice for the operator-visible finding, but it prints an **ASCII tree**,
+  not attributes — never parse it. Use it *in addition to*, not instead of, the `get search` call.
+- `enumerate_trusts(cfg) -> list[dict]` wraps the above.
+- `_parse_trusts(text) -> list[dict]` — pure parser, unit-testable with no network, structured like
+  `_parse_gmsa_hashes` (`:7997`). Decode the bitmasks rather than printing raw integers:
+  - `trustDirection`: 0 disabled · 1 inbound · 2 outbound · 3 bidirectional
+  - `trustAttributes`: `0x1` non-transitive · `0x4` **quarantined (SID filtering on)** ·
+    `0x8` forest-transitive · `0x40` treat-as-external · `0x400` PIM
+  - `trustType`: 1 downlevel (NT) · 2 uplevel (AD) · 3 MIT
+- **Classify each trust** as *intra-forest* (6A.1 viable — SID filtering is off by default inside a
+  forest) or *forest/external* (6A.1 blocked: quarantine strips a foreign `-519`, so 6A.2 is the
+  path). This classification is the branch that selects the escalation route; it is the single most
+  important output of 6A.0.
+- Persist `trusts.txt` + a finding line per trust. Capture each partner's `securityIdentifier`
+  here, plus our own domain SID (`bloodyAD get object` on the domain head, else
+  `impacket-lookupsid`), onto new `Config` fields so 6A.1/6A.2 never re-query.
+- **Where it runs:** call from `enumerate_targets` (`:1786`), exactly as `enumerate_access_surface`
+  was wired in M5, so `--phase enum` and full-auto both pick it up. **Effort:** S.
+
+#### 6A.1 — Child → parent via ExtraSids  (the payoff)
+
+Smallest diff with the largest reach in this milestone: it converts a result the tool *already
+achieves* into forest-wide compromise.
+
+- **Hook point:** `_check_dcsync_result` (`:2225`) already parses `secretsdump.txt` for the
+  `krbtgt:` line and prints "GOLDEN TICKET possible" (`:2234`–`:2239`). Escalate from there when
+  all three hold: DCSync succeeded · 6A.0 found an intra-forest trust to our forest root · we are
+  not already in the root. Nothing new needs to be collected.
+- **Primary path:** `run_raise_child(cfg) -> bool` → `impacket-raiseChild
+  <child>/<user>:<pass>@<child_dc>`, which discovers the root, pulls its krbtgt, forges the
+  ExtraSids golden ticket and DCSyncs the root in one command.
+  - **Never pass `-target-exec`** — it PSEXECs the root DC; this phase stays read-only against AD.
+    (`-targetRID` is likewise unnecessary; the default is the Administrator RID.)
+  - **Do pass `-w <pathname>`**, which writes the forged golden ticket out in ccache format
+    (verified against upstream `examples/raiseChild.py`). Without it the ticket is used once and
+    discarded; with it the operator keeps a reusable forest-root credential as a run artifact —
+    which is also why `*.ccache` must be git-ignored first (see Safety below).
+- **Fallback** when raiseChild's auto-discovery fails (the common case with odd DNS):
+  `_forge_extrasids_ticket(cfg, krbtgt_hash, child_sid, root_sid)` →
+  `impacket-ticketer -nthash <child krbtgt> -domain-sid <child SID> -extra-sid <root SID>-519
+  -domain <child> Administrator`, then `KRB5CCNAME` + `impacket-secretsdump -k -no-pass -just-dc
+  <root DC>` → `secretsdump-root.txt`. Reuse the ccache env handling already proven in
+  `run_dollar_ticket` (`:7330`) and `rewrite_spn_in_ccache` (`:6855`).
+- **Safety:** ticket forging is client-side crypto — **nothing is written to AD**, so unlike RODC
+  PRP edits or ESC4 this needs no cleanup registration. The only artifacts are files under
+  `cfg.work_dir`; roadmap item 2 (`.gitignore` for `*.ccache` / `*.kirbi` / hashes) should land
+  before this ships, or a run directory will leak forest-wide credentials into git.
+- **Config:** `no_trust_escalation: bool` to opt out in full-auto; `--root-domain` / `--root-dc`
+  overrides for when discovery fails. **Effort:** S–M.
+
+#### 6A.2 — Inter-realm TGT from a trust key
+
+Covers what 6A.1 cannot: external and cross-forest trusts, where quarantine SID filtering discards
+a foreign `-519`.
+
+- **Input is already on disk.** `-just-dc` secretsdump dumps the `<PARTNER>$` trust-account hash
+  into `secretsdump.txt`. Add a parser branch beside the existing krbtgt scan to pull trust
+  accounts — again a pure function, unit-testable against a fixture.
+- `_forge_interrealm_tgt(...)` → `impacket-ticketer` with the trust key and
+  `-spn krbtgt/<TARGET.REALM>` plus our domain SID, then `impacket-getST` for a service in the
+  target realm, consumed with `-k -no-pass`.
+- **Flags verified** against upstream `examples/ticketer.py` (2026-12-03): `-nthash`, `-aesKey`,
+  `-domain-sid`, `-extra-sid`, `-spn`, `-groups`, `-user-id`, `-duration`, `-impersonate` are all
+  present, so both this and 6A.1's manual fallback are expressible today. Still gate behind
+  `tool_exists()` and degrade to an operator hint rather than hard-failing a full-auto run.
+- A **detection-plus-emitted-command first cut** is acceptable here and matches this milestone's
+  convention for fragile paths. **Effort:** M (execution), S (first cut).
+
+#### 6A.3 — Cross-forest TGT delegation  (pre-existing item, now downstream of 6A.0)
+
+- Unchanged in substance: aim the existing coercion plumbing `try_dc_coercion` (`:1994`) across an
+  **inbound** trust and capture the forwardable TGT with krbrelayx's unconstrained-delegation mode.
+  6A.0 now tells it which trusts are inbound instead of guessing.
+- **Shared dependency:** this needs the same missing capability as TODO's P2 *"Coercion to TGT
+  (Unconstrained Delegation)"* — today `dcsync_attack` (`:2098`) picks a delegation host and then
+  does an **NTLM relay** to the DC (`:2152`+), never a krbrelayx TGT capture. Build that once and
+  both items close. **Effort:** M.
+
+#### 6A acceptance tests
+
+- **Unit, no network:** `_parse_trusts` bitmask decoding, including a quarantined external trust and
+  a forest-transitive one; and the trust-account parser against a fixture `secretsdump.txt`.
+- **`--dry-run`:** assert the emitted `raiseChild` / `ticketer` / `secretsdump` command lines are
+  exactly right and that no ticket is forged and no file written outside `cfg.work_dir`.
+- **Live:** Proxmox GOAD with a multi-domain forest (per *Testing strategy* above). Mark ✅ only
+  when the chain yields a **root-domain krbtgt** in `secretsdump-root.txt`. A forged ticket, or
+  raiseChild exiting 0, is partial coverage — the same bar Milestone 7 sets.
+- **Negative:** a single-domain forest must skip cleanly with a "no trusts" finding, not an error,
+  and must not delay a full-auto run.
+
+### 6B — Privileged-group privilege escalation  (P2)
+
 - **DnsAdmins / Print Operators / Privileged Session Abuse** (`T1543.003`/`T1547.006`/`T1053.005`)
   — detections in the nxc battery / BloodHound analysis. DnsAdmins & PrintNightmare-style are
   destructive → follow adscan and mark **"Detected · not executed (safety)"**; emit the manual
   exploit command via `detail()`. Privileged-session abuse maps onto BloodHound `HasSession` +
   a scheduled-task primitive (`schtasks`/`nxc -M schtask`). **Effort:** S each (detect), M (session exec).
+
+### 6C — Known-CVE detections  (P3)
+
 - **MS14-068** (`T1187`) & **MS17-010** (`T1210`) — detections. MS17-010:
   `("ms17-010", "smb", subnet, "ms17-010", [])` in the battery (recipe B), one line. MS14-068:
   patch-level heuristic + `impacket-goldenPac` hint. **Effort:** S.
-- **AD CS ESC17** — extend `run_adcs_attack` (`:5699`) once `certipy` ships ESC17 support; today
-  gate behind a certipy-version check and fall back to a detection + operator note. **Effort:** S.
+
+### 6D — AD CS ESC17 exploitation  (P3)
+
+- ESC17 **detection already ships** — it is in the priority list and the `detect_only` set in
+  `run_adcs_attack` (`:6073`, specifically `:6088`–`:6089`, alongside ESC5 and ESC12). Only the
+  exploiter is outstanding: extend `run_adcs_attack` once `certipy` ships ESC17 support, gated
+  behind a certipy-version check, falling back to the existing detection + operator note.
+  **Effort:** S.
 
 ---
 
@@ -327,13 +473,170 @@ and a named target principal. They must never be auto-fired by BloodHound or `fu
 
 ---
 
+## Milestone 8 — Credential-harvesting gaps  (P1, 2 techniques)
+
+Added by the 2026-12-03 coverage review. Both sit **before** domain compromise in the chain, which
+is what makes them worth more than their size: they produce the next usable credential while the
+run is still unprivileged. Neither is a new family — each extends a loop that already exists.
+
+### 8A — Share content hunting  (`T1039` / `T1552.001`)
+
+`_enum_share_acls` (`:1713`) already runs `nxc smb <subnet> <auth> --shares` and classifies
+Readable / Writable / Full-Control into `access-*.txt`, called from `enumerate_access_surface`
+(`:1740`). Nothing ever reads what is *inside* a readable share — so the tool knows where the
+secrets are and never looks. Secrets in share files are among the most common real-world findings.
+
+- `_spider_shares(cfg, subnet, auth) -> list[Path]` — **two passes**, which keeps the loud one
+  opt-in: first a metadata-only pass (`nxc smb <subnet> <auth> -M spider_plus` with downloads
+  disabled) to list filenames; then a download pass restricted to names matching the allow-list.
+- **Recipe B does not fully apply here.** spider_plus writes **JSON to its own output folder**
+  rather than `[+]` lines on stdout, so the parser reads that JSON, not the battery's usual stdout
+  convention. Verified option keys (upstream `nxc/modules/spider_plus.py`, 2026-12-03):
+  `DOWNLOAD_FLAG` (default False — the metadata pass is already the default), `STATS_FLAG`,
+  `EXCLUDE_EXTS` (default `ico,lnk`), `EXCLUDE_FILTER` (default `print$,ipc$`), `MAX_FILE_SIZE`
+  (default 51200), `OUTPUT_FOLDER`. Metadata lands at `<OUTPUT_FOLDER>/<host>.json`.
+- ⚠️ **Always pass `OUTPUT_FOLDER` explicitly.** The module's own docstring and its code disagree
+  on the default (`NXC_PATH/nxc_spider_plus` vs `NXC_PATH/modules/nxc_spider_plus`), so a
+  hardcoded read path will silently find nothing on some versions. Point it inside `cfg.work_dir`
+  and the ambiguity disappears — which it should be anyway, so findings live with the run.
+- `_parse_spider_json(path) -> list[dict]` — pure parser → `(host, share, path, size, mtime)`.
+  Unit-testable against a fixture, structured like `_parse_gmsa_hashes` (`:7997`).
+- **Name allow-list** (cheap, no download): `unattend.xml`, `sysprep*.xml`, `Groups.xml` (GPP),
+  `web.config`, `*.config`, `*.ps1`/`*.bat`/`*.cmd`/`*.vbs`, `id_rsa*`, `*.ppk`, `*.ovpn`,
+  `*.kdbx`, `*.pfx`/`*.p12`, `*.bak`, `*.sql`, `passwords*`, `creds*`.
+- **Content patterns:** `_loot_processes` (`:8528`) already greps Win32_Process command lines for
+  `--password`-style secrets. Factor that pattern set into one module-level constant and share it,
+  rather than duplicating regexes at a second call site.
+- **Hand off, don't re-implement:** `*.kdbx` hits go to the existing `_loot_keepass` (`:8644`)
+  cracker; GPP `Groups.xml` hits to the existing `gpp_password` consumer in
+  `consume_nxc_findings` (`:8118`).
+- **Safety / OPSEC.** Downloading share contents is noisy *and* pulls client data onto the
+  attacker box. Gate the download pass behind `--spider-shares` (off by default; the metadata-only
+  pass is fine in `enum`), cap total bytes, keep every byte under `cfg.work_dir`, and honor
+  `--dry-run`. Pair with roadmap item 2 — a run directory full of client files must never be
+  committable. **Effort:** M.
+
+### 8B — Per-host DPAPI harvest  (`T1555.004` / `T1555.003`)
+
+`run_dpapi_backup` (`:5201`) extracts the DPAPI **domain backup key**, but only *after* DCSync —
+the wrong end of the chain. Per-host blobs (browser credentials, saved RDP, Credential Manager,
+vaults) are most useful *before* DA, as the pivot that gets you there.
+
+- The `loot` loop is the natural home: `run_loot` (`:8902`) already calls three per-host
+  harvesters in sequence (`:8925`–`:8927`) — `_loot_local_secrets` (`:8729`), `_loot_processes`
+  (`:8528`), `_loot_keepass` (`:8644`). Add a fourth sibling.
+- `_loot_dpapi(host, cfg) -> int` — mirror `_loot_local_secrets`'s exact signature and
+  `return harvested` contract. Drive `nxc smb <host> <auth> --dpapi`. **Flag verified** against
+  upstream `nxc/protocols/smb/proto_args.py` (2026-12-03): `--dpapi` takes `nargs="*"` with
+  `choices={"cookies", "nosystem"}`, so bare `--dpapi`, `--dpapi cookies` (adds browser cookies)
+  and `--dpapi nosystem` (skips SYSTEM blobs — the quieter choice) are all valid. Feed recovered
+  secrets to
+  `_record_machine_hashes` (`:8029`) so `_pth_reuse_sweep` (`:8861`) picks them up with no extra
+  wiring — that feedback loop is the point.
+- **Ordering win worth coding explicitly:** if `dpapi-backupkey.pvk` already exists in
+  `cfg.work_dir` from a prior `run_dpapi_backup`, pass it, which decrypts *other* users'
+  blobs on the host; without it DPAPI is limited to the current user's masterkeys.
+- DonPAPI as the richer alternative behind `tool_exists("DonPAPI")`, degrading to the nxc path.
+  Never hard-fail a full-auto run on a missing optional tool. **Effort:** S–M.
+
+### Milestone 8 acceptance tests
+
+- **Unit, no network:** `_parse_spider_json` against a fixture; the shared secret-pattern constant
+  against known-positive *and* known-negative strings (a regex that matches everything is worse
+  than none).
+- **`--dry-run`:** assert no download pass is emitted without `--spider-shares`, and that
+  `_loot_dpapi` emits its command and writes nothing.
+- **Live (GOAD):** a planted `unattend.xml` and `.kdbx` in a readable share must both surface, and
+  DPAPI must recover at least one stored credential from a host with a saved browser/RDP secret.
+  Mark ✅ only when a recovered secret reaches the run summary — a clean exit code is not coverage.
+- **Negative:** no readable shares, or no DPAPI blobs, must skip cleanly without an error and
+  without delaying full-auto.
+
+---
+
+## Milestone 9 — Fallback primitives for ACL edges  (P2, 2 techniques)
+
+`_bh_auto_action` (`:8404`) dispatches exactly **one** handler per `(right, target_type)` from
+`_BH_AUTO_ACTION_MAP` (`:9024`), with the arms at `:8447`+. An edge is therefore *spent* if its
+single handler fails. These two add a second chance on the two highest-frequency edges, using
+roasting machinery that already exists — wiring, not protocol work.
+
+**Shared caveat, and it dictates ordering:** both return a *hash*, and a password only if hashcat
+succeeds. They belong **after** the deterministic primitives in each ladder, never before.
+
+### 9A — Targeted Kerberoast behind `WriteSPN`  (`T1558.003`)
+
+Today `("WriteSPN", "User"/"Computer") -> "ghost_spn"` → `try_ghost_spn_upgrade` (`:2942`), which
+needs CVE-2025-58726 unpatched *and* `SeEnableDelegation` for its UAC write (`:2962`). When either
+is missing, the edge yields nothing.
+
+- `run_targeted_kerberoast(target, cfg) -> bool`:
+  1. Plant a plain SPN: `bloodyAD … set object <target> servicePrincipalName -v ops/<rand>` — the
+     identical call already exists at `:7525`; reuse its shape.
+  2. Roast **that account only**. `_kerberoast` (`:4977`) cannot: it invokes GetUserSPNs with
+     `-request` for the whole domain and hardcodes `kerberoast-hashes.txt`. Add `-request-user
+     <target>` plus an `outfile` parameter (or a thin `_kerberoast_user` wrapper) writing
+     `kerberoast-targeted-<target>.txt`, so a targeted roast never clobbers the broad roast's
+     hashfile. `-request-user` is **verified present** in upstream `examples/GetUserSPNs.py`
+     (2026-12-03), alongside `-outputfile` — so unlike 9B this needs no change of command shape.
+  3. Crack with `_crack_roast_hashes(hashfile, 13100, "Targeted Kerberoast", cfg)` (`:5055`) —
+     unchanged.
+  4. **Restore** the SPN. `_cleanup_ghost_spn` (`:7445`) is the template, including the inverse
+     command at `:7452` and the `cfg.no_cleanup` guard. Register cleanup **before** the roast so a
+     crash mid-chain still reverts.
+- **Dispatch:** chain it as the failure path of the existing `ghost_spn` arm rather than adding a
+  map key, so one `WriteSPN` edge tries both in order and the cap-of-8 accounting stays honest.
+  **Effort:** S.
+
+### 9B — Targeted AS-REP roast behind `GenericAll`-on-User  (`T1558.004`)
+
+Today `("GenericAll"/"GenericWrite", "User") -> "user_takeover"` → `_takeover_user` (`:7303`):
+shadow credentials, then a logon-script fallback. Shadow creds need PKINIT/AD CS in reach; the
+logon script needs the victim to log on. AS-REP roasting needs neither.
+
+- `run_targeted_asrep(target, cfg) -> bool`:
+  1. `bloodyAD … add uac <target> -f DONT_REQ_PREAUTH` — exact pattern at `:2962`
+     (`add uac … -f TRUSTED_FOR_DELEGATION`). No preauth flip exists in source today.
+  2. Request the AS-REP for that user. ⚠️ **`GetNPUsers` has no `-request-user`** — unlike
+     GetUserSPNs. Its flags are `-request`, `-usersfile`, `-format`, `-outputfile` only (verified
+     against upstream `examples/GetNPUsers.py`, 2026-12-03), and `-request` enumerates
+     domain-wide. A single target goes in the **positional** argument instead, which takes
+     `[[domain/]username[:password]]`:
+     `impacket-GetNPUsers <domain>/<target> -no-pass -format hashcat -outputfile
+     asrep-targeted-<target>.txt -dc-ip <dc>`. That is the right shape anyway — once
+     `DONT_REQ_PREAUTH` is set the AS-REQ needs no credentials at all. Note GetNPUsers rejects
+     `-no-pass` with an empty username and no `-usersfile`, so the target must always be present.
+  2b. `_asrep_roast` (`:5012`) cannot be reused as-is: it hardcodes `asrep-hashes.txt` and builds
+     either the authenticated `-request` form or the `-usersfile` form. Add a sibling
+     `_asrep_roast_user(target, cfg, outfile)` rather than overloading it — the command shape
+     differs, not just the arguments.
+  3. `_crack_roast_hashes(hashfile, 18200, "Targeted AS-REP", cfg)`.
+  4. **Restore:** `bloodyAD remove uac <target> -f DONT_REQ_PREAUTH`, under `cfg.no_cleanup`.
+- **Dispatch:** insert as the middle rung of `_takeover_user`'s existing ladder — shadow creds →
+  targeted AS-REP → logon script — because it is cheaper and faster than waiting for a logon.
+  **Effort:** S.
+
+### Milestone 9 acceptance tests
+
+- **Unit:** command construction for both (targeted flag present, per-target outfile correct), and
+  that each cleanup command is the exact inverse of its write.
+- **`--dry-run`:** write, roast and restore lines all emitted; nothing executed.
+- **Live (GOAD):** with a `WriteSPN` edge and a deliberately weak service password, the chain must
+  produce a cracked password **and** leave `servicePrincipalName` / `userAccountControl`
+  byte-identical to the pre-run state. Capture before/after, and force a failure after the write to
+  prove the restore path runs — the bar Milestone 7 sets for every mutating technique.
+- **Negative:** an uncrackable password must report the hash, mark the edge partial, and still
+  restore.
+
+---
+
 ## Cross-cutting concerns
 
 - **Dry-run safety is mandatory.** Because everything routes through `run()`, honoring
   `--dry-run` is free — *provided you never call `subprocess` directly and never write to the
   directory outside a guard*. New destructive steps (RODC PRP edits, ACL rewrites, MSSQL CLR)
-  must, like ESC4/RBCD/ghost-SPN, register cleanup and respect `cfg.no_cleanup` (`:2530`,
-  `_cleanup_ghost_spn` `:6883` are the templates).
+  must, like ESC4/RBCD/ghost-SPN, register cleanup and respect `cfg.no_cleanup` (`:2755`,
+  `_cleanup_ghost_spn` `:7445` are the templates).
 - **Findings/reporting.** adscan's differentiator is its report. Consider a structured
   `cfg.findings: list[dict]` (technique, MITRE id, status, evidence path) accumulated by each
   phase and dumped as JSON in `print_summary` — cheap now, and the basis for any future
@@ -356,7 +659,7 @@ and a named target principal. They must never be auto-fired by BloodHound or `fu
   Layer-2 paths that AWS cannot expose (ARP, WPAD/LLMNR, DHCPv6, WSUS, and PXE). Before each
   test, confirm that the attacker VM and targets share the intended bridge/VLAN and that the
   exact topology is isolated from production networks.
-- Use the Proxmox GOAD deployment for RODC (M3) and forest-trust (M6) validation when those roles
+- Use the Proxmox GOAD deployment for RODC (M3) and forest-trust (M6A) validation when those roles
   are present. If the current topology lacks an RODC or multi-forest trust, add an isolated test
   role/topology rather than treating an untestable path as verified. Record which environment,
   GOAD variant, network segment, and topology were used in the PR or test report.
@@ -371,11 +674,18 @@ and a named target principal. They must never be auto-fired by BloodHound or `fu
 | ✅ | **M4 — Initial-access wins** | S | Done (PRs #6/#7/#8). |
 | ✅ | **M5 — Surface findings** | S–M | Done (PR #9). |
 | ❌ | **M1 — MSSQL suite** | — | Descoped (owner decision). |
-| 1 | **M3 — RODC suite** | M | Self-contained; validate on Proxmox GOAD with an RODC role. |
-| 2 | **M7A — Complete partial AD CS paths** | M | Correct overstated coverage before adding more techniques. |
-| 3 | **M7B/M7C — Certificate theft + account persistence** | M–L | Reuse the corrected PFX inventory/authentication pipeline. |
-| 4 | **M6 — Trust / groups / CVEs / ESC17** | S–M | Mostly detections; finish the long tail. |
-| 5 | **M7D — Domain persistence** | L | High-impact work; implement only after rollback tests exist. |
+| 1 | **M6A.0 + M6A.1 — Trust enum + child→parent ExtraSids** | S–M | Promoted to P1 (2026-12-03). Smallest diff with the largest reach: turns an outcome the tool already reaches into forest-wide compromise. Enumeration is the prerequisite, so the two ship together. |
+| 2 | **M8 — Credential-harvesting gaps** | S–M | Both extend existing loops (`enum`, `loot`) and pay off *before* DA, so they improve every run rather than only the end of one. |
+| 3 | **M9 — ACL-edge roasting fallbacks** | S | Cheap resilience for edges already detected and fired; reuses the roast + hashcat machinery unchanged. |
+| 4 | **M3 — RODC suite** | M | Self-contained; validate on Proxmox GOAD with an RODC role. |
+| 5 | **M7A — Complete partial AD CS paths** | M | Correct overstated coverage before adding more techniques. |
+| 6 | **M7B/M7C — Certificate theft + account persistence** | M–L | Reuse the corrected PFX inventory/authentication pipeline. |
+| 7 | **M6A.2/M6A.3 — Inter-realm TGT + cross-forest delegation** | M | Forest-boundary cases; 6A.3 is cheaper once TODO's P2 "Coercion to TGT" exists, so sequence them together. |
+| 8 | **M6B/M6C/M6D — Groups / CVEs / ESC17 exploit** | S–M | Mostly detections; finish the long tail. |
+| 9 | **M7D — Domain persistence** | L | High-impact work; implement only after rollback tests exist. |
 
-M2/M4/M5 are shipped and merged. Remaining: **M3 (RODC)**, **M6 (long tail)**, and
+M2/M4/M5 are shipped and merged. Remaining, in order: **M6A (trust abuse)**, **M8 (credential
+harvesting)**, **M9 (ACL-edge fallbacks)**, **M3 (RODC)**, **M6B–D (long tail)**, and
 **M7 (Certified Pre-Owned AD CS completion)**.
+
+Every item in `TODO.md`'s technique backlog now has a design section here.

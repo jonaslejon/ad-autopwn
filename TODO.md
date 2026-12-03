@@ -56,17 +56,23 @@ publishing a container image.
 
 ## ⚠️ Bugs found by live L2 testing (2026-09-11)
 
+Line references re-pointed at the shipped fixes on 2026-12-03 (they had drifted with the
+file); the bug text itself is left as written at the time of testing.
+
 - [x] **BUG 1 (high):** backgrounded `ntlmrelayx` dies on stdin-EOF → every relay
   phase (`arp`, DC relay) captures nothing and the ARP spoof is torn down in ~2 s.
-  Fix in `run()` bg branch (`ad-autopwn.py:409`): launch with `stdin=subprocess.PIPE`
-  and keep the handle open (`/dev/null` = EOF, does not work). Also bump the 2 s
-  settle check at `:1288`. Validated: `sleep infinity | ntlmrelayx` stays up.
-- [x] **BUG 2 (med):** prereq gate (`:1001`, exit at `:9924`) hard-fails *all* phases,
-  incl. `--dry-run`, when the CVE-2025-33073 PoC is absent. Make the PoC required
-  per-phase, or always let `--dry-run` through. Breaks the "dry-run first" workflow.
+  Fix in `run()` bg branch (`ad-autopwn.py:451`): launch with `stdin=subprocess.PIPE`
+  and keep the handle open (`/dev/null` = EOF, does not work) — now at `:483`, with the
+  reasoning in the comment at `:471`. The 2 s settle check became `wait_relay_ready`
+  (`:532`), which polls instead of sleeping once (`:535` documents why the bare
+  `time.sleep(2); poll()` raced). Validated: `sleep infinity | ntlmrelayx` stays up.
+- [x] **BUG 2 (med):** prereq gate hard-failed *all* phases, incl. `--dry-run`, when the
+  CVE-2025-33073 PoC was absent. Now per-phase: `check_prerequisites` (`:1124`) gates the
+  PoC on `CVE_PHASES = {"full", "exploit", "dcsync"}` (`:1142`), and the caller lets
+  `--dry-run` through instead of exiting (`:10121`–`:10128`).
 - [x] **BUG 3 (low):** pipx tools (mitm6, coercer, wsuks, bloodyAD, sccmhunter) show
   as "not found" because `sudo` strips `~/.local/bin` from PATH. Probe `SUDO_USER`'s
-  `~/.local/bin` in `tool_exists`.
+  `~/.local/bin` in `tool_exists` (`:611`).
 - [ ] README "Needs more testing": `arp` relay now validated live on-prem — blocked
   only by BUG 1. `wsus`/`pxe` remain N/A on GOAD-Light (no WSUS/PXE services).
 
@@ -83,6 +89,11 @@ implement, plus completed work retained for historical context.
   auto-action mappings.
 - Detections, attack-path pivots, and executed exploits are treated as different
   levels of coverage; a detection alone is not counted as end-to-end support.
+- 2026-12-03: cross-checked against the technique list in
+  [drak3hft7/Cheat-Sheet---Active-Directory](https://github.com/drak3hft7/Cheat-Sheet---Active-Directory)
+  (commit `61e38e2`). Everything else in that cheat sheet is already covered,
+  already tracked below, or descoped; the items it surfaced are tagged
+  *(cheat-sheet cross-check)*.
 
 Because ad-autopwn is an orchestrator, most gaps involve integrating an existing
 tool such as NetExec, Certipy, bloodyAD, or Impacket rather than implementing a
@@ -91,8 +102,16 @@ protocol from scratch.
 Priority key: **P1** = high-value / commonly needed on engagements · **P2** = useful, moderate effort · **P3** = niche / detection-only parity.
 
 > **Scope decisions**
-> - **MSSQL suite — descoped** (owner decision) and not tracked here.
+> - **MSSQL suite — descoped** (owner decision) and not tracked here. Re-raised by the
+>   2026-12-03 cheat-sheet cross-check (database links, `xp_cmdshell`, SPN scanning) and
+>   left descoped; noted so the decision stays deliberate rather than forgotten.
 > - **ACL-edge weaponization — DONE** in v4.13.0 (see the section below).
+> - **Interactive post-ex on Windows — out of scope.** `tscon` RDP session hijacking needs
+>   an interactive RDP window plus local admin on the host, which does not fit a Linux-side
+>   orchestrator. The nearest tracked equivalent is *Privileged Session Abuse* under P2.
+> - **Persistence — out of scope.** Golden/Silver tickets, Skeleton Key and DCShadow are
+>   persistence rather than escalation. The one exception is ticket forging used to *cross a
+>   trust boundary*, tracked under forest/trust abuse below.
 
 ---
 
@@ -112,8 +131,63 @@ Impacket, Certipy, and bloodyAD for PRP edits.
 
 ## P1 — Forest / trust abuse (missing)
 
+Nothing in this family exists today: `trustedDomain`, `enum_trusts`, `forest`,
+`extra_sid`, `ticketer` and `raiseChild` are all 0 hits in `ad-autopwn.py`. In a
+multi-domain forest the chain therefore stops at child-domain DA and never
+reaches Enterprise Admin, despite the README's "Zero-Auth to Domain Admin" claim
+being otherwise met.
+
+Design: [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) **Milestone 6A** (6A.0
+enumeration → 6A.1 ExtraSids → 6A.2 inter-realm TGT → 6A.3 cross-forest
+delegation), with acceptance tests. The two P1 items below map to 6A.0 + 6A.1 and
+should ship together, since the escalation needs the enumeration to pick its path.
+
+- [ ] **Child → parent escalation via ExtraSids** *(cheat-sheet cross-check)* — once `dcsync`
+      has the **child** domain's krbtgt, forge a golden ticket carrying the forest root's
+      `-519` (Enterprise Admins) SID in SID history, then DCSync the root. Highest value for
+      the least work in this section: `impacket-raiseChild` automates the whole child→parent
+      chain in one command, and `impacket-ticketer -extra-sid` does it manually when the
+      automated path breaks. Natural extension of the existing `dcsync` phase rather than a
+      new one. `T1558.001` / `T1134.005`
+- [ ] **Trust enumeration** *(cheat-sheet cross-check)* — enumerate `trustedDomain` objects
+      (direction, transitivity, SID-filtering / quarantine state) and report them as findings,
+      so the operator can see whether a trust path exists at all. Prerequisite for both items
+      below. Use `bloodyAD get search --filter '(objectClass=trustedDomain)' … --raw` for the
+      parseable data (plus `bloodyAD get trusts` for an operator-readable tree) — **not**
+      `nxc ldap -M enum_trusts`, which upstream NetExec has removed to a no-op stub
+      (verified 2026-12-03). `T1482`
+- [ ] **Inter-realm TGT from a trust key** *(cheat-sheet cross-check)* — with the `[In]` trust
+      key for a parent or external domain (from `lsadump::trust` equivalents / DCSync of the
+      trust account), forge an inter-realm TGT and request a TGS in the target domain. Covers
+      the external/forest trusts the ExtraSids path cannot, since SID filtering strips `-519`
+      across a forest boundary. `T1558`
 - [ ] **Cross-Forest TGT Delegation** — capture a forwardable TGT delegated across a forest trust to escalate into the trusting forest. `T1558`
-      (ad-autopwn does no trust enumeration or cross-forest attack path today.)
+
+---
+
+## P1 — Credential harvesting gaps on the way to DA (missing)
+
+Both items sit *before* domain compromise in the chain, which is what makes them
+worth more than their size: they produce the next usable credential while the
+run is still unprivileged.
+
+Design: [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) **Milestone 8** (8A share
+hunting, 8B per-host DPAPI), with acceptance tests.
+
+- [ ] **Share content hunting** *(cheat-sheet cross-check)* — `_enum_share_acls`
+      (`ad-autopwn.py:1713`) runs `nxc smb --shares` and classifies Readable / Writable /
+      Full-Control, but nothing ever reads what is *inside* a readable share. Secrets in
+      share files are among the most common real-world findings, and the access map that
+      says where to look already exists. Add `nxc -M spider_plus` (or manspider) to the
+      `enum` phase, then regex the harvest for password-shaped strings the way the
+      process-cmdline harvest already does. `T1039` / `T1552.001`
+- [ ] **Per-host DPAPI harvest** *(cheat-sheet cross-check)* — `run_dpapi_backup`
+      (`ad-autopwn.py:5201`) extracts the DPAPI **domain backup key**, but only *after* DCSync,
+      which is the wrong end of the chain: per-host DPAPI blobs (browser credentials, saved RDP,
+      Credential Manager, vaults) are most useful *before* DA, as the pivot that gets you there.
+      The `loot` phase already loops hosts with `nxc smb --sam --lsa` + lsassy
+      (`ad-autopwn.py:8902` → `_loot_local_secrets` `:8729`); add `--dpapi` to that loop (DonPAPI as the richer
+      alternative) and feed results back into the existing reuse sweep. `T1555.004` / `T1555.003`
 
 ---
 
@@ -159,6 +233,36 @@ Shipped in PRs #6/#7/#8, folded into the `discover` + `enrich` batteries (no new
 
 ---
 
+## P2 — Fallback primitives for ACL edges we already weaponize (missing)
+
+`_BH_AUTO_ACTION_MAP` (`ad-autopwn.py:9024`) fires exactly one handler per
+`(right, target_type)` pair, so an edge is spent if that handler fails: `WriteSPN`
+only ever tries `ghost_spn` (CVE-2025-58726), and `GenericAll/GenericWrite` on a
+User only ever tries shadow-creds-then-logon-script. The older, dumber roasting
+paths below still work where those do not — a patched DC, or no AD CS / PKINIT in
+reach — and they return a **cleartext password** rather than a hash, which is
+reusable in more places than what the current primitives yield. Both are wiring
+over machinery that already exists (`_kerberoast` at `:4977`, `_crack_roast_hashes`
+at `:5055`), not new protocol work.
+
+Design: [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) **Milestone 9** (9A targeted
+Kerberoast, 9B targeted AS-REP), with acceptance tests. Both helpers roast domain-wide and
+hardcode their hashfile names, so each needs a target and a per-target output file first.
+The two are **not** symmetrical: `GetUserSPNs` has `-request-user`, but `GetNPUsers` does
+not — a single AS-REP target goes in the positional `domain/username` argument instead, so
+9B needs a sibling function rather than an extra argument (verified against upstream
+impacket, 2026-12-03).
+
+- [ ] **Targeted Kerberoast as a `WriteSPN` fallback** *(cheat-sheet cross-check)* — write a
+      plain SPN onto the target account, Kerberoast it, crack, then restore the original
+      `servicePrincipalName`. Chain after `ghost_spn` returns failure. `T1558.003`
+- [ ] **Targeted AS-REP roast as a `GenericAll`-on-User fallback** *(cheat-sheet cross-check)* —
+      flip `DONT_REQ_PREAUTH` in `userAccountControl` (bloodyAD), AS-REP roast, crack, restore
+      the flag. No preauth flip exists anywhere in the source today: `DONT_REQ_PREAUTH` appears
+      once, in a docstring at `ad-autopwn.py:3321`. `T1558.004`
+
+---
+
 ## ✅ DONE (M5) — Lateral-movement surface findings
 
 Shipped in PR #9 as `enumerate_access_surface`, called from `enumerate_targets` (so `--phase enum` + full-auto both run it). Findings → `access-*.txt`.
@@ -198,7 +302,9 @@ We already detect **Zerologon, noPac, PrintNightmare** in the enrich battery. Mi
 
 We cover **ESC1–ESC16** via Certipy, plus **ESC1-CMC (KB5014754)**. Missing:
 
-- [ ] **AD CS ESC17** — add ESC17 detection and exploitation. `T1557`
+- [ ] **AD CS ESC17 exploitation** — ESC17 *detection* already ships: it is in the priority
+      list at `ad-autopwn.py:6088` and in the `detect_only` set at `:6089`, alongside ESC5 and
+      ESC12. Only the exploiter is missing. `T1557`
 
 ---
 
@@ -227,5 +333,14 @@ For scope clarity, these capabilities are already implemented:
 
 Remaining:
 
-1. **RODC suite** (P1) — self-contained family; only matters when an RODC is present. Needs full-GOAD to validate.
-2. **Trust abuse, privileged-group privesc, CVE detections, ESC17** (P2–P3) — mostly detections.
+1. **Child → parent via ExtraSids** (P1) — smallest diff with the largest reach: one
+   `raiseChild`-style step bolted onto the existing `dcsync` phase turns child-domain DA
+   into Enterprise Admin. Validate on a multi-domain GOAD.
+2. **Credential harvesting gaps** (P1) — share spidering and per-host DPAPI; both extend
+   loops that already exist (`enum`, `loot`) and both pay off before DA.
+3. **ACL-edge roasting fallbacks** (P2) — cheap resilience for edges we already detect and
+   fire; reuses the roast + hashcat machinery unchanged.
+4. **Trust enumeration and inter-realm TGT** (P1) — enumeration first, since it is the
+   prerequisite for the forest-boundary cases the ExtraSids path cannot reach.
+5. **RODC suite** (P1) — self-contained family; only matters when an RODC is present. Needs full-GOAD to validate.
+6. **Privileged-group privesc, CVE detections, ESC17 exploitation** (P2–P3) — mostly detections.
