@@ -1,2 +1,75 @@
+# ---------------------------------------------------------------------------
+# Engagement output — THE IMPORTANT PART
+# ---------------------------------------------------------------------------
+# ad-autopwn writes every artifact into one run directory, by default
+# ./ad-autopwn-<YYYYmmdd-HHMMSS>/ (see parse_args), overridable with --output.
+# That directory holds domain hashes, cracked passwords, Kerberos tickets,
+# certificates and files pulled off client hosts. None of it may ever be
+# committed, and a run directory left in the repo is the likeliest way it
+# would be.
+#
+# Keep --output inside this ignored root. If you point it elsewhere, the
+# extension and filename rules below are the backstop — but they are a
+# backstop, not a substitute.
+ad-autopwn-*/
+
+# Loose artifacts, for when --output is a custom path or the default
+# work_dir (Path(".")) is used directly, e.g. from a test harness.
+
+# Credential material and tickets
+*.ccache
+*.kirbi
+*.pvk
+*.pfx
+*.p12
+*.pem
+*.key
+*.kdbx
+
+# Dumps and captures
+*.dmp
+*.pcap
+*.pcapng
+*.cap
+
+# Harvested credentials by filename (as written by the roast/loot/enrich paths)
+*-hashes.txt
+*-cracked.txt
+secretsdump*.txt
+loot-*.txt
+reset-creds.txt
+enrich-extracted-creds.txt
+
+# Run logs — chain.log and friends quote recovered secrets verbatim
+*.log
+
+# ---------------------------------------------------------------------------
+# Python
+# ---------------------------------------------------------------------------
 __pycache__/
 *.pyc
+*.pyo
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# ---------------------------------------------------------------------------
+# OS and editor cruft
+# ---------------------------------------------------------------------------
+.DS_Store
+._*
+Thumbs.db
+desktop.ini
+*.swp
+*~
+.idea/
+.vscode/

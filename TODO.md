@@ -15,11 +15,21 @@ publishing a container image.
    vendoring it and install it separately. Add `THIRD_PARTY_NOTICES.md` with the
    upstream URL, pinned commit, copyright holder, modifications, and license for
    every bundled third-party component.
-2. [ ] **Prevent accidental publication of sensitive artifacts.** Expand
-   `.gitignore` beyond Python caches to cover `.DS_Store`, virtual environments,
-   default `ad-autopwn-*` run directories, PCAPs, PFX files, ccaches, kirbi files,
-   hashes, and other generated secrets. Prefer one documented output root so the
-   ignore rules remain narrow and reviewable.
+2. [x] **Prevent accidental publication of sensitive artifacts.** `.gitignore`
+   expanded 2026-12-03: the documented output root `ad-autopwn-*/` (the default
+   `--output`, per `parse_args` `:10084`), then a backstop layer for when
+   `--output` points elsewhere — credential material and tickets (`*.ccache`,
+   `*.kirbi`, `*.pvk`, `*.pfx`, `*.p12`, `*.pem`, `*.key`, `*.kdbx`), dumps and
+   captures (`*.dmp`, `*.pcap*`, `*.cap`), harvested-credential filenames
+   (`*-hashes.txt`, `*-cracked.txt`, `secretsdump*.txt`, `loot-*.txt`,
+   `reset-creds.txt`, `enrich-extracted-creds.txt`), `*.log` (chain.log quotes
+   recovered secrets verbatim), plus virtualenvs, Python build/cache dirs and OS
+   cruft including `.DS_Store`. Verified no tracked file is matched.
+   - Residual risk, not fixed by ignore rules: `Config.work_dir` defaults to
+     `Path(".")` (`:231`), so constructing `Config()` directly — a test harness,
+     say — writes artifacts into the repo root rather than a run directory.
+     `parse_args` always overrides it, so no CLI path is affected. Worth changing
+     the default to a temp dir when item 7 (`pyproject.toml`, test layout) lands.
 3. [ ] **Add `SECURITY.md` and private vulnerability reporting.** Document the
    supported version policy, how to report unsafe behavior or exposed secrets,
    what evidence to include, and that client names, domains, credentials, hashes,
